@@ -754,23 +754,6 @@ elements.clearAll.addEventListener('click', () => {
   render(true);
 });
 
-document.querySelector('#compareButton').addEventListener('click', () => {
-  if (recordings.length > 1) {
-    const bounds = [];
-    recordings.forEach(recording => recording.points.forEach(point => bounds.push([point.lat, point.lon])));
-    map.fitBounds(bounds, { padding: [30, 30] });
-  }
-});
-
-document.querySelector('#recordingsButton').addEventListener('click', () => {
-  document.querySelector('#compareButton').classList.remove('active');
-  document.querySelector('#recordingsButton').classList.add('active');
-});
-document.querySelector('#compareButton').addEventListener('click', event => {
-  document.querySelector('#recordingsButton').classList.remove('active');
-  event.currentTarget.classList.add('active');
-});
-
 elements.replayButton.addEventListener('click', toggleReplay);
 elements.replayRange.addEventListener('input', event => {
   stopReplay(false);
