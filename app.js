@@ -6,6 +6,7 @@ let selectedId = recordings[0]?.id || null;
 let mapMarker = null;
 let replayMarkers = [];
 let chartReplayMarkers = new Map();
+let chartReplayLabels = new Map();
 let chartReplayPositionFor = new Map();
 let replayPlaying = false;
 let replayElapsed = 0;
@@ -363,22 +364,41 @@ function updateReplayUi() {
 }
 
 function highlightReplayInChart() {
+  const activePositions = [];
   recordings.forEach(recording => {
     const marker = chartReplayMarkers.get(recording.id);
+    const label = chartReplayLabels.get(recording.id);
     const getPosition = chartReplayPositionFor.get(recording.id);
     const point = getReplayPoint(recording, replayElapsed);
     if (!marker || !getPosition || !point) {
       if (marker) marker.style.display = 'none';
+      if (label) label.style.display = 'none';
       return;
     }
     const position = getPosition(point);
     if (!position) {
       marker.style.display = 'none';
+      label.style.display = 'none';
       return;
     }
     marker.setAttribute('cx', position.x);
     marker.setAttribute('cy', position.y);
     marker.style.display = 'block';
+    activePositions.push({ recording, marker, label, position });
+  });
+
+  if (!activePositions.length) return;
+  const slowestDistance = Math.min(...activePositions.map(item => item.position.distance));
+  activePositions.forEach(({ label, recording, position }) => {
+    const difference = position.distance - slowestDistance;
+    if (difference < 1) {
+      label.style.display = 'none';
+      return;
+    }
+    label.setAttribute('x', position.x);
+    label.setAttribute('y', position.y - 9);
+    label.textContent = `+${(difference / 1000).toFixed(2)} km`;
+    label.style.display = 'block';
   });
 }
 
@@ -490,6 +510,7 @@ function renderChart() {
   const recording = recordings.find(item => item.id === selectedId);
   elements.chart.innerHTML = '';
   chartReplayMarkers = new Map();
+  chartReplayLabels = new Map();
   chartReplayPositionFor = new Map();
   if (!recording) {
     elements.chartTitle.textContent = 'No recording selected';
@@ -646,10 +667,18 @@ function renderChart() {
     marker.style.display = 'none';
     elements.chart.appendChild(marker);
     chartReplayMarkers.set(item.id, marker);
+    const label = document.createElementNS(ns, 'text');
+    label.setAttribute('class', 'replay-distance-label');
+    label.setAttribute('text-anchor', 'middle');
+    label.setAttribute('fill', item.color);
+    label.setAttribute('data-recording-id', item.id);
+    label.style.display = 'none';
+    elements.chart.appendChild(label);
+    chartReplayLabels.set(item.id, label);
     chartReplayPositionFor.set(item.id, point => {
       const distance = routePosition(item, point);
       const elevation = getAverageElevation(distance);
-      return Number.isFinite(elevation) ? { x: x(distance), y: y(elevation) } : null;
+      return Number.isFinite(elevation) ? { x: x(distance), y: y(elevation), distance } : null;
     });
   });
 
