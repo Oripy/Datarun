@@ -1,0 +1,603 @@
+const STORAGE_KEY = 'datarun-recordings-v1';
+const palette = ['#6f9a8d', '#df8c68', '#718bb0', '#b69a62', '#956f91', '#79a05f'];
+
+let recordings = loadRecordings();
+let selectedId = recordings[0]?.id || null;
+let mapMarker = null;
+let replayMarkers = [];
+let replayPlaying = false;
+let replayElapsed = 0;
+let replaySpeed = 1;
+let replayFrame = null;
+let replayLastTimestamp = null;
+
+const map = L.map('map', { zoomControl: true, attributionControl: true }).setView([46.8, 2.5], 6);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19,
+  attribution: '&copy; OpenStreetMap contributors'
+}).addTo(map);
+
+const elements = {
+  recordingsList: document.querySelector('#recordingsList'),
+  dropZone: document.querySelector('#dropZone'),
+  fileInput: document.querySelector('#fileInput'),
+  emptyMap: document.querySelector('#emptyMap'),
+  chart: document.querySelector('#elevationChart'),
+  chartEmpty: document.querySelector('#chartEmpty'),
+  chartTitle: document.querySelector('#chartTitle'),
+  chartStats: document.querySelector('#chartStats'),
+  clearAll: document.querySelector('#clearAllButton'),
+  replayButton: document.querySelector('#replayButton'),
+  replayRange: document.querySelector('#replayRange'),
+  replaySpeed: document.querySelector('#replaySpeed'),
+  replayTime: document.querySelector('#replayTime'),
+  replayEndTime: document.querySelector('#replayEndTime')
+};
+
+function loadRecordings() {
+  try {
+    const value = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    return Array.isArray(value) ? value : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveRecordings() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(recordings));
+  } catch (_) {
+    alert('The browser could not save all recordings because storage is full.');
+  }
+}
+
+function formatDuration(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '—';
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return hours ? `${hours}h ${minutes}m` : `${minutes}m`;
+}
+
+function formatDistance(meters) {
+  return meters >= 1000 ? `${(meters / 1000).toFixed(1)} km` : `${Math.round(meters)} m`;
+}
+
+function haversine(a, b) {
+  const radius = 6371000;
+  const lat1 = a.lat * Math.PI / 180;
+  const lat2 = b.lat * Math.PI / 180;
+  const deltaLat = (b.lat - a.lat) * Math.PI / 180;
+  const deltaLon = (b.lon - a.lon) * Math.PI / 180;
+  const h = Math.sin(deltaLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(deltaLon / 2) ** 2;
+  return 2 * radius * Math.asin(Math.sqrt(h));
+}
+
+function parseGPX(text, filename) {
+  const xml = new DOMParser().parseFromString(text, 'application/xml');
+  if (xml.querySelector('parsererror')) throw new Error('This file is not valid GPX XML.');
+  const nodes = [...xml.querySelectorAll('trkpt')];
+  if (!nodes.length) throw new Error('No track points found in this GPX file.');
+
+  const points = [];
+  let cumulativeDistance = 0;
+  let previous = null;
+  nodes.forEach((node) => {
+    const lat = Number(node.getAttribute('lat'));
+    const lon = Number(node.getAttribute('lon'));
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    const elevationNode = node.querySelector('ele');
+    const timeNode = node.querySelector('time');
+    const point = {
+      lat,
+      lon,
+      ele: elevationNode ? Number.parseFloat(elevationNode.textContent) : null,
+      time: timeNode ? Date.parse(timeNode.textContent) : null,
+      distance: cumulativeDistance
+    };
+    if (previous) cumulativeDistance += haversine(previous, point);
+    point.distance = cumulativeDistance;
+    points.push(point);
+    previous = point;
+  });
+
+  const elevationPoints = points.filter(point => Number.isFinite(point.ele));
+  const times = points.filter(point => Number.isFinite(point.time)).map(point => point.time);
+  const nameNode = xml.querySelector('trk > name') || xml.querySelector('metadata name');
+  return {
+    id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`,
+    name: nameNode?.textContent?.trim() || filename.replace(/\.gpx$/i, ''),
+    filename,
+    points,
+    distance: cumulativeDistance,
+    elevationGain: calculateElevationGain(elevationPoints),
+    duration: times.length > 1 ? (Math.max(...times) - Math.min(...times)) / 1000 : 0,
+    startTime: times.length ? Math.min(...times) : null,
+    endTime: times.length ? Math.max(...times) : null,
+    color: palette[recordings.length % palette.length]
+  };
+}
+
+function calculateElevationGain(points) {
+  let gain = 0;
+  for (let i = 1; i < points.length; i++) {
+    const change = points[i].ele - points[i - 1].ele;
+    if (change > 0) gain += change;
+  }
+  return gain;
+}
+
+async function handleFiles(fileList) {
+  const files = [...fileList].filter(file => /\.gpx$/i.test(file.name));
+  if (!files.length) {
+    alert('Please choose one or more GPX files.');
+    return;
+  }
+  for (const file of files) {
+    try {
+      const text = await file.text();
+      const recording = parseGPX(text, file.name);
+      recordings.push(recording);
+      selectedId = recording.id;
+    } catch (error) {
+      alert(error.message || `Could not read ${file.name}.`);
+    }
+  }
+  stopReplay(true);
+  saveRecordings();
+  render(true);
+}
+
+function removeRecording(id) {
+  recordings = recordings.filter(recording => recording.id !== id);
+  if (selectedId === id) selectedId = recordings[0]?.id || null;
+  stopReplay(true);
+  saveRecordings();
+  render(true);
+}
+
+function render(fitMap = false) {
+  renderRecordings();
+  renderMap(fitMap);
+  renderChart();
+  updateReplayUi();
+}
+
+function renderRecordings() {
+  elements.recordingsList.innerHTML = recordings.map(recording => `
+    <div class="recording-item ${recording.id === selectedId ? 'selected' : ''}" data-id="${recording.id}" title="${escapeHtml(recording.name)}">
+      <span class="recording-dot" style="background:${recording.color}"></span>
+      <div class="recording-info">
+        <span class="recording-name">${escapeHtml(recording.name)}</span>
+        <span class="recording-meta">${formatDistance(recording.distance)} · ${formatDuration(recording.duration)}</span>
+      </div>
+      <button class="recording-remove" data-remove="${recording.id}" title="Remove">×</button>
+    </div>
+  `).join('');
+
+  elements.recordingsList.querySelectorAll('.recording-item').forEach(item => {
+    item.addEventListener('click', () => {
+      selectedId = item.dataset.id;
+      render(false);
+    });
+  });
+  elements.recordingsList.querySelectorAll('[data-remove]').forEach(button => {
+    button.addEventListener('click', event => {
+      event.stopPropagation();
+      removeRecording(button.dataset.remove);
+    });
+  });
+}
+
+function escapeHtml(value) {
+  return value.replace(/[&<>'"]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[character]);
+}
+
+function getStartTime(recording) {
+  if (Number.isFinite(recording.startTime)) return recording.startTime;
+  const times = recording.points.map(point => point.time).filter(Number.isFinite);
+  return times.length ? Math.min(...times) : null;
+}
+
+function getEndTime(recording) {
+  if (Number.isFinite(recording.endTime)) return recording.endTime;
+  const times = recording.points.map(point => point.time).filter(Number.isFinite);
+  return times.length ? Math.max(...times) : null;
+}
+
+function getRecordingDuration(recording) {
+  const start = getStartTime(recording);
+  const end = getEndTime(recording);
+  if (Number.isFinite(start) && Number.isFinite(end)) return Math.max(0, (end - start) / 1000);
+  return Number.isFinite(recording.duration) ? Math.max(0, recording.duration) : 0;
+}
+
+function getReplayDuration() {
+  return recordings.reduce((duration, recording) => Math.max(duration, getRecordingDuration(recording)), 0);
+}
+
+function formatReplayTime(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  return hours
+    ? `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+    : `${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function getReplayPoint(recording, elapsedSeconds) {
+  const duration = getRecordingDuration(recording);
+  if (elapsedSeconds > duration) return null;
+  const timedPoints = recording.points.filter(point => Number.isFinite(point.time));
+  if (timedPoints.length) {
+    const target = getStartTime(recording) + elapsedSeconds * 1000;
+    return timedPoints.reduce((nearest, point) =>
+      Math.abs(point.time - target) < Math.abs(nearest.time - target) ? point : nearest
+    );
+  }
+  if (!recording.points.length) return null;
+  const fraction = duration ? Math.max(0, Math.min(1, elapsedSeconds / duration)) : 0;
+  const index = Math.round(fraction * (recording.points.length - 1));
+  return recording.points[index];
+}
+
+function clearReplayMarkers() {
+  replayMarkers.forEach(marker => map.removeLayer(marker));
+  replayMarkers = [];
+}
+
+function updateReplayMarkers() {
+  clearReplayMarkers();
+  recordings.forEach(recording => {
+    const point = getReplayPoint(recording, replayElapsed);
+    if (!point) return;
+    const icon = L.divIcon({
+      className: '',
+      html: `<div class="map-marker-dot" style="background:${recording.color}"></div>`,
+      iconSize: [12, 12]
+    });
+    replayMarkers.push(L.marker([point.lat, point.lon], { icon, zIndexOffset: 1000 }).addTo(map));
+  });
+}
+
+function updateReplayUi() {
+  const duration = getReplayDuration();
+  replayElapsed = Math.max(0, Math.min(duration, replayElapsed));
+  elements.replayRange.max = String(Math.ceil(duration));
+  elements.replayRange.value = String(Math.floor(replayElapsed));
+  elements.replayTime.textContent = formatReplayTime(replayElapsed);
+  elements.replayEndTime.textContent = formatReplayTime(duration);
+  elements.replayButton.disabled = !recordings.length || duration <= 0;
+  updateReplayMarkers();
+  highlightReplayInChart();
+}
+
+function highlightReplayInChart() {
+  const line = document.querySelector('#chartHoverLine');
+  if (!line) return;
+  const rect = elements.chart.getBoundingClientRect();
+  const width = rect.width || 300;
+  const viewWidth = parseFloat(elements.chart.getAttribute('viewBox')?.split(' ')[2] || width);
+  const duration = getReplayDuration();
+  const marginLeft = 42;
+  const innerWidth = width - marginLeft - 8;
+  const displayX = marginLeft + (duration ? replayElapsed / duration : 0) * innerWidth;
+  line.setAttribute('x1', displayX * viewWidth / width);
+  line.setAttribute('x2', displayX * viewWidth / width);
+  line.style.display = replayElapsed > 0 && duration > 0 ? 'block' : 'none';
+}
+
+function stopReplay(reset = false) {
+  replayPlaying = false;
+  if (replayFrame) cancelAnimationFrame(replayFrame);
+  replayFrame = null;
+  replayLastTimestamp = null;
+  elements.replayButton.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7Z"/></svg>';
+  elements.replayButton.setAttribute('aria-label', 'Play synchronized replay');
+  if (reset) {
+    replayElapsed = 0;
+    updateReplayUi();
+  }
+}
+
+function replayStep(timestamp) {
+  if (!replayPlaying) return;
+  if (replayLastTimestamp !== null) {
+    replayElapsed += (timestamp - replayLastTimestamp) / 1000 * replaySpeed;
+  }
+  replayLastTimestamp = timestamp;
+  const duration = getReplayDuration();
+  if (replayElapsed >= duration) {
+    replayElapsed = duration;
+    updateReplayUi();
+    stopReplay(false);
+    return;
+  }
+  updateReplayUi();
+  replayFrame = requestAnimationFrame(replayStep);
+}
+
+function toggleReplay() {
+  if (!recordings.length || getReplayDuration() <= 0) return;
+  if (replayPlaying) {
+    stopReplay(false);
+  } else {
+    if (replayElapsed >= getReplayDuration()) replayElapsed = 0;
+    replayPlaying = true;
+    replayLastTimestamp = null;
+    elements.replayButton.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>';
+    elements.replayButton.setAttribute('aria-label', 'Pause synchronized replay');
+    replayFrame = requestAnimationFrame(replayStep);
+  }
+}
+
+let polylines = [];
+function renderMap(fitMap) {
+  polylines.forEach(layer => map.removeLayer(layer));
+  polylines = [];
+  clearReplayMarkers();
+  if (mapMarker) {
+    map.removeLayer(mapMarker);
+    mapMarker = null;
+  }
+
+  if (!recordings.length) {
+    elements.emptyMap.classList.remove('hidden');
+    if (fitMap) map.setView([46.8, 2.5], 6);
+    return;
+  }
+  elements.emptyMap.classList.add('hidden');
+
+  const bounds = [];
+  recordings.forEach(recording => {
+    const coordinates = recording.points.map(point => [point.lat, point.lon]);
+    if (!coordinates.length) return;
+    const isSelected = recording.id === selectedId;
+    const line = L.polyline(coordinates, {
+      color: recording.color,
+      weight: isSelected ? 5 : 3,
+      opacity: isSelected ? 1 : 0.75
+    }).addTo(map);
+    line.on('click', event => {
+      const nearest = getNearestPoint(recording, event.latlng.lat, event.latlng.lng);
+      selectMapPoint(recording, nearest);
+    });
+    polylines.push(line);
+    bounds.push(...coordinates);
+  });
+  if (fitMap && bounds.length) map.fitBounds(bounds, { padding: [30, 30] });
+}
+
+function getNearestPoint(recording, lat, lon) {
+  let nearest = recording.points[0];
+  let nearestDistance = Infinity;
+  recording.points.forEach(point => {
+    const distance = (point.lat - lat) ** 2 + (point.lon - lon) ** 2;
+    if (distance < nearestDistance) {
+      nearestDistance = distance;
+      nearest = point;
+    }
+  });
+  return nearest;
+}
+
+function selectMapPoint(recording, point) {
+  selectedId = recording.id;
+  renderRecordings();
+  renderChart();
+  if (mapMarker) map.removeLayer(mapMarker);
+  const icon = L.divIcon({ className: '', html: `<div class="map-marker-dot" style="background:${recording.color}"></div>`, iconSize: [12, 12] });
+  mapMarker = L.marker([point.lat, point.lon], { icon }).addTo(map);
+  highlightChartPoint(recording, point);
+}
+
+function renderChart() {
+  const recording = recordings.find(item => item.id === selectedId);
+  elements.chart.innerHTML = '';
+  if (!recording) {
+    elements.chartTitle.textContent = 'No recording selected';
+    elements.chartStats.innerHTML = '';
+    elements.chartEmpty.style.display = 'block';
+    elements.chartEmpty.textContent = 'Elevation data will appear here';
+    return;
+  }
+
+  elements.chartTitle.textContent = recording.name;
+  elements.chartEmpty.style.display = 'none';
+  elements.chartStats.innerHTML = `
+    <div class="stat"><span class="stat-value">${formatDistance(recording.distance)}</span><span class="stat-label">Distance</span></div>
+    <div class="stat"><span class="stat-value">${Math.round(recording.elevationGain)} m</span><span class="stat-label">Elevation gain</span></div>
+  `;
+
+  const chartRecordings = recordings
+    .map(item => ({ recording: item, points: item.points.filter(point => Number.isFinite(point.ele)) }))
+    .filter(item => item.points.length);
+  if (!chartRecordings.length) {
+    elements.chartEmpty.style.display = 'block';
+    elements.chartEmpty.textContent = 'No elevation data in these recordings';
+    return;
+  }
+
+  const rect = elements.chart.getBoundingClientRect();
+  const width = Math.max(rect.width, 300);
+  const height = Math.max(rect.height, 120);
+  const margin = { top: 8, right: 8, bottom: 24, left: 42 };
+  const innerWidth = width - margin.left - margin.right;
+  const innerHeight = height - margin.top - margin.bottom;
+  elements.chart.setAttribute('viewBox', `0 0 ${width} ${height}`);
+
+  const allElevationPoints = chartRecordings.flatMap(item => item.points);
+  const minElevation = Math.floor(Math.min(...allElevationPoints.map(p => p.ele)) / 50) * 50;
+  const maxElevation = Math.ceil(Math.max(...allElevationPoints.map(p => p.ele)) / 50) * 50;
+  const elevationRange = maxElevation - minElevation || 100;
+  const maxDuration = getReplayDuration() || Math.max(1, ...chartRecordings.map(item => item.recording.duration || 0));
+  const pointElapsed = (item, point) => {
+    const startTime = getStartTime(item);
+    if (Number.isFinite(point.time) && Number.isFinite(startTime)) {
+      return (point.time - startTime) / 1000;
+    }
+    const duration = getRecordingDuration(item) || maxDuration;
+    return item.distance ? (point.distance / item.distance) * duration : 0;
+  };
+  const x = elapsed => margin.left + (Math.max(0, elapsed) / maxDuration) * innerWidth;
+  const y = elevation => margin.top + innerHeight - ((elevation - minElevation) / elevationRange) * innerHeight;
+
+  const ns = 'http://www.w3.org/2000/svg';
+  for (let i = 0; i <= 4; i++) {
+    const elevation = minElevation + elevationRange * i / 4;
+    const yPos = y(elevation);
+    const line = document.createElementNS(ns, 'line');
+    line.setAttribute('class', 'grid-line');
+    line.setAttribute('x1', margin.left); line.setAttribute('x2', width - margin.right);
+    line.setAttribute('y1', yPos); line.setAttribute('y2', yPos);
+    elements.chart.appendChild(line);
+    const label = document.createElementNS(ns, 'text');
+    label.setAttribute('class', 'axis-label');
+    label.setAttribute('x', 0); label.setAttribute('y', yPos + 3);
+    label.textContent = `${Math.round(elevation)} m`;
+    elements.chart.appendChild(label);
+  }
+
+  for (let i = 0; i <= 4; i++) {
+    const elapsed = maxDuration * i / 4;
+    const xPos = x(elapsed);
+    const label = document.createElementNS(ns, 'text');
+    label.setAttribute('class', 'axis-label');
+    label.setAttribute('text-anchor', i === 0 ? 'start' : i === 4 ? 'end' : 'middle');
+    label.setAttribute('x', xPos); label.setAttribute('y', height - 4);
+    label.textContent = formatReplayTime(elapsed);
+    elements.chart.appendChild(label);
+  }
+
+  const hoverLine = document.createElementNS(ns, 'line');
+  hoverLine.setAttribute('class', 'hover-line');
+  hoverLine.setAttribute('id', 'chartHoverLine');
+  hoverLine.setAttribute('y1', margin.top); hoverLine.setAttribute('y2', margin.top + innerHeight);
+  hoverLine.style.display = 'none';
+  elements.chart.appendChild(hoverLine);
+
+  chartRecordings.forEach(item => {
+    const points = item.points;
+    const lineData = points.map(point => `${x(pointElapsed(item.recording, point))},${y(point.ele)}`).join(' ');
+    const areaData = `${x(pointElapsed(item.recording, points[0]))},${margin.top + innerHeight} ${lineData} ${x(pointElapsed(item.recording, points.at(-1)))},${margin.top + innerHeight}`;
+    const area = document.createElementNS(ns, 'polygon');
+    area.setAttribute('class', 'elevation-area');
+    area.setAttribute('fill', item.recording.color);
+    area.setAttribute('points', areaData);
+    elements.chart.appendChild(area);
+  });
+
+  chartRecordings.forEach(item => {
+    const points = item.points;
+    const lineData = points.map(point => `${x(pointElapsed(item.recording, point))},${y(point.ele)}`).join(' ');
+    const line = document.createElementNS(ns, 'polyline');
+    line.setAttribute('class', 'elevation-line');
+    line.setAttribute('stroke', item.recording.color);
+    line.setAttribute('stroke-width', item.recording.id === selectedId ? '3' : '1.5');
+    line.setAttribute('points', lineData);
+    elements.chart.appendChild(line);
+  });
+
+  elements.chart.onmousemove = event => {
+    const bounds = elements.chart.getBoundingClientRect();
+    const svgX = (event.clientX - bounds.left) * width / bounds.width;
+    const svgY = (event.clientY - bounds.top) * height / bounds.height;
+    const elapsed = Math.max(0, Math.min(maxDuration, (svgX - margin.left) / innerWidth * maxDuration));
+    let nearest = null;
+    let nearestDistance = Infinity;
+    chartRecordings.forEach(item => item.points.forEach(point => {
+      const pointX = x(pointElapsed(item.recording, point));
+      const pointY = y(point.ele);
+      const distance = (pointX - svgX) ** 2 + (pointY - svgY) ** 2;
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearest = { recording: item.recording, point, x: pointX };
+      }
+    }));
+    if (!nearest) return;
+    hoverLine.setAttribute('x1', nearest.x);
+    hoverLine.setAttribute('x2', nearest.x);
+    hoverLine.style.display = 'block';
+    if (mapMarker) map.removeLayer(mapMarker);
+    const icon = L.divIcon({ className: '', html: `<div class="map-marker-dot" style="background:${nearest.recording.color}"></div>`, iconSize: [12, 12] });
+    mapMarker = L.marker([nearest.point.lat, nearest.point.lon], { icon }).addTo(map);
+  };
+}
+
+function highlightChartPoint(recording, point) {
+  const hoverLine = document.querySelector('#chartHoverLine');
+  if (!hoverLine) return;
+  const rect = elements.chart.getBoundingClientRect();
+  const width = rect.width || 300;
+  const marginLeft = 42;
+  const innerWidth = width - marginLeft - 8;
+  const duration = getReplayDuration() || recording.duration || 1;
+  const startTime = getStartTime(recording);
+  const elapsed = Number.isFinite(point.time)
+    ? (point.time - startTime) / 1000
+    : (recording.distance ? (point.distance / recording.distance) * duration : 0);
+  const xPosition = marginLeft + (Math.max(0, elapsed) / duration) * innerWidth;
+  const viewWidth = parseFloat(elements.chart.getAttribute('viewBox')?.split(' ')[2] || width);
+  const scaled = xPosition * viewWidth / width;
+  hoverLine.setAttribute('x1', scaled);
+  hoverLine.setAttribute('x2', scaled);
+  hoverLine.style.display = 'block';
+}
+
+elements.dropZone.addEventListener('click', () => elements.fileInput.click());
+elements.dropZone.addEventListener('keydown', event => {
+  if (event.key === 'Enter' || event.key === ' ') elements.fileInput.click();
+});
+elements.fileInput.addEventListener('change', event => handleFiles(event.target.files));
+['dragenter', 'dragover'].forEach(type => elements.dropZone.addEventListener(type, event => {
+  event.preventDefault();
+  elements.dropZone.classList.add('dragging');
+}));
+['dragleave', 'drop'].forEach(type => elements.dropZone.addEventListener(type, event => {
+  event.preventDefault();
+  elements.dropZone.classList.remove('dragging');
+}));
+elements.dropZone.addEventListener('drop', event => handleFiles(event.dataTransfer.files));
+
+elements.clearAll.addEventListener('click', () => {
+  if (!recordings.length || !confirm('Remove all recordings from this browser?')) return;
+  recordings = [];
+  selectedId = null;
+  stopReplay(true);
+  saveRecordings();
+  render(true);
+});
+
+document.querySelector('#compareButton').addEventListener('click', () => {
+  if (recordings.length > 1) {
+    const bounds = [];
+    recordings.forEach(recording => recording.points.forEach(point => bounds.push([point.lat, point.lon])));
+    map.fitBounds(bounds, { padding: [30, 30] });
+  }
+});
+
+document.querySelector('#recordingsButton').addEventListener('click', () => {
+  document.querySelector('#compareButton').classList.remove('active');
+  document.querySelector('#recordingsButton').classList.add('active');
+});
+document.querySelector('#compareButton').addEventListener('click', event => {
+  document.querySelector('#recordingsButton').classList.remove('active');
+  event.currentTarget.classList.add('active');
+});
+
+elements.replayButton.addEventListener('click', toggleReplay);
+elements.replayRange.addEventListener('input', event => {
+  stopReplay(false);
+  replayElapsed = Number(event.target.value);
+  updateReplayUi();
+});
+elements.replaySpeed.addEventListener('change', event => {
+  replaySpeed = Number(event.target.value);
+});
+
+window.addEventListener('resize', () => {
+  map.invalidateSize();
+  renderChart();
+});
+
+render(true);

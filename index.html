@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Datarun</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <aside class="sidebar">
+      <header class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <span>Datarun</span>
+      </header>
+
+      <nav class="menu" aria-label="Main menu">
+        <button class="menu-button active" id="recordingsButton" title="Recordings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18V8m5 10V5m5 13v-7m5 7V3"/></svg>
+        </button>
+        <button class="menu-button" id="compareButton" title="Compare">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7h12m-3-3 3 3-3 3M16 17H4m3 3-3-3 3-3"/></svg>
+        </button>
+      </nav>
+
+      <section class="recordings-section">
+        <div class="section-heading">
+          <span>MY RECORDINGS</span>
+          <button id="clearAllButton" class="text-button" title="Remove all recordings">Clear</button>
+        </div>
+        <div id="recordingsList" class="recordings-list"></div>
+        <div id="dropZone" class="drop-zone" role="button" tabindex="0">
+          <input id="fileInput" type="file" accept=".gpx,application/gpx+xml,text/xml" multiple hidden />
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v4h14v-4"/></svg>
+          <strong>Drop GPX files here</strong>
+          <span>or click to browse</span>
+        </div>
+      </section>
+    </aside>
+
+    <main class="workspace">
+      <section class="map-panel">
+        <div id="map"></div>
+        <div id="emptyMap" class="empty-map">
+          <div class="empty-icon">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s6-5.1 6-11A6 6 0 1 0 6 10c0 5.9 6 11 6 11Z"/><circle cx="12" cy="10" r="2"/></svg>
+          </div>
+          <h1>No traces yet</h1>
+          <p>Upload a GPX recording to start exploring</p>
+        </div>
+      </section>
+
+      <section class="chart-panel">
+        <div class="chart-header">
+          <div>
+            <span class="chart-kicker">ELEVATION PROFILE</span>
+            <h2 id="chartTitle">No recording selected</h2>
+          </div>
+          <div id="chartStats" class="chart-stats"></div>
+        </div>
+        <div class="chart-wrap">
+          <svg id="elevationChart" role="img" aria-label="Elevation chart"></svg>
+          <div id="chartEmpty" class="chart-empty">Elevation data will appear here</div>
+        </div>
+        <div class="replay-controls" aria-label="Replay controls">
+          <button id="replayButton" class="replay-button" title="Play synchronized replay" aria-label="Play synchronized replay">
+            <svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7Z"/></svg>
+          </button>
+          <span id="replayTime" class="replay-time">00:00</span>
+          <input id="replayRange" class="replay-range" type="range" min="0" max="3600" value="0" step="1" aria-label="Replay position" />
+          <span id="replayEndTime" class="replay-time">00:00</span>
+          <label class="speed-select-label" for="replaySpeed">
+            <select id="replaySpeed" class="speed-select" aria-label="Replay speed">
+              <option value="30">30×</option>
+              <option value="60" selected>60×</option>
+              <option value="120">120×</option>
+            </select>
+          </label>
+        </div>
+      </section>
+    </main>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
