@@ -7,7 +7,7 @@ let mapMarker = null;
 let replayMarkers = [];
 let replayPlaying = false;
 let replayElapsed = 0;
-let replaySpeed = 1;
+let replaySpeed = Number(document.querySelector('#replaySpeed').value);
 let replayFrame = null;
 let replayLastTimestamp = null;
 
