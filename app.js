@@ -5,6 +5,8 @@ let recordings = loadRecordings();
 let selectedId = recordings[0]?.id || null;
 let mapMarker = null;
 let replayMarkers = [];
+let chartReplayMarkers = new Map();
+let chartReplayPositionFor = new Map();
 let replayPlaying = false;
 let replayElapsed = 0;
 let replaySpeed = Number(document.querySelector('#replaySpeed').value);
@@ -211,6 +213,94 @@ function getRecordingDuration(recording) {
   return Number.isFinite(recording.duration) ? Math.max(0, recording.duration) : 0;
 }
 
+function getLongestRecording() {
+  return recordings.reduce((longest, recording) =>
+    !longest || recording.distance > longest.distance ? recording : longest,
+  null);
+}
+
+function createRoutePositionMapper(route) {
+  if (!route?.points?.length) return point => point.distance || 0;
+  const referenceLatitude = route.points.reduce((sum, routePoint) => sum + routePoint.lat, 0) / route.points.length;
+  const longitudeScale = Math.cos(referenceLatitude * Math.PI / 180);
+  const toMeters = (lat, lon) => ({
+    x: lon * longitudeScale * 111320,
+    y: lat * 110540
+  });
+  const cellSize = 100;
+  const segmentsByCell = new Map();
+  const projectedPoints = route.points.map(point => toMeters(point.lat, point.lon));
+  const cellKey = (x, y) => `${x},${y}`;
+
+  for (let i = 1; i < projectedPoints.length; i++) {
+    const start = projectedPoints[i - 1];
+    const end = projectedPoints[i];
+    const minCellX = Math.floor(Math.min(start.x, end.x) / cellSize);
+    const maxCellX = Math.floor(Math.max(start.x, end.x) / cellSize);
+    const minCellY = Math.floor(Math.min(start.y, end.y) / cellSize);
+    const maxCellY = Math.floor(Math.max(start.y, end.y) / cellSize);
+    const segment = {
+      index: i,
+      start,
+      end,
+      deltaX: end.x - start.x,
+      deltaY: end.y - start.y,
+      lengthSquared: (end.x - start.x) ** 2 + (end.y - start.y) ** 2
+    };
+    for (let cellX = minCellX; cellX <= maxCellX; cellX++) {
+      for (let cellY = minCellY; cellY <= maxCellY; cellY++) {
+        const key = cellKey(cellX, cellY);
+        const segments = segmentsByCell.get(key) || [];
+        segments.push(segment);
+        segmentsByCell.set(key, segments);
+      }
+    }
+  }
+
+  return point => {
+    if (projectedPoints.length === 1) return route.points[0].distance || 0;
+    const target = toMeters(point.lat, point.lon);
+    const centerCellX = Math.floor(target.x / cellSize);
+    const centerCellY = Math.floor(target.y / cellSize);
+    const visited = new Set();
+    let closestDistanceSquared = Infinity;
+    let closestRoutePosition = 0;
+
+    for (let radius = 0; ; radius++) {
+      for (let offsetX = -radius; offsetX <= radius; offsetX++) {
+        for (let offsetY = -radius; offsetY <= radius; offsetY++) {
+          if (radius && Math.abs(offsetX) !== radius && Math.abs(offsetY) !== radius) continue;
+          const segments = segmentsByCell.get(cellKey(centerCellX + offsetX, centerCellY + offsetY)) || [];
+          for (const segment of segments) {
+            if (visited.has(segment.index)) continue;
+            visited.add(segment.index);
+            const fraction = segment.lengthSquared
+              ? Math.max(0, Math.min(1, ((target.x - segment.start.x) * segment.deltaX
+                + (target.y - segment.start.y) * segment.deltaY) / segment.lengthSquared))
+              : 0;
+            const deltaX = target.x - (segment.start.x + fraction * segment.deltaX);
+            const deltaY = target.y - (segment.start.y + fraction * segment.deltaY);
+            const distanceSquared = deltaX ** 2 + deltaY ** 2;
+
+            if (distanceSquared < closestDistanceSquared) {
+              const startPoint = route.points[segment.index - 1];
+              const endPoint = route.points[segment.index];
+              closestDistanceSquared = distanceSquared;
+              closestRoutePosition = (startPoint.distance || 0)
+                + fraction * ((endPoint.distance || 0) - (startPoint.distance || 0));
+            }
+          }
+        }
+      }
+
+      if (Number.isFinite(closestDistanceSquared) && Math.sqrt(closestDistanceSquared) <= radius * cellSize) {
+        return closestRoutePosition;
+      }
+      if (visited.size === projectedPoints.length - 1) return closestRoutePosition;
+    }
+  };
+}
+
 function getReplayDuration() {
   return recordings.reduce((duration, recording) => Math.max(duration, getRecordingDuration(recording)), 0);
 }
@@ -273,18 +363,23 @@ function updateReplayUi() {
 }
 
 function highlightReplayInChart() {
-  const line = document.querySelector('#chartHoverLine');
-  if (!line) return;
-  const rect = elements.chart.getBoundingClientRect();
-  const width = rect.width || 300;
-  const viewWidth = parseFloat(elements.chart.getAttribute('viewBox')?.split(' ')[2] || width);
-  const duration = getReplayDuration();
-  const marginLeft = 42;
-  const innerWidth = width - marginLeft - 8;
-  const displayX = marginLeft + (duration ? replayElapsed / duration : 0) * innerWidth;
-  line.setAttribute('x1', displayX * viewWidth / width);
-  line.setAttribute('x2', displayX * viewWidth / width);
-  line.style.display = replayElapsed > 0 && duration > 0 ? 'block' : 'none';
+  recordings.forEach(recording => {
+    const marker = chartReplayMarkers.get(recording.id);
+    const getPosition = chartReplayPositionFor.get(recording.id);
+    const point = getReplayPoint(recording, replayElapsed);
+    if (!marker || !getPosition || !point) {
+      if (marker) marker.style.display = 'none';
+      return;
+    }
+    const position = getPosition(point);
+    if (!position) {
+      marker.style.display = 'none';
+      return;
+    }
+    marker.setAttribute('cx', position.x);
+    marker.setAttribute('cy', position.y);
+    marker.style.display = 'block';
+  });
 }
 
 function stopReplay(reset = false) {
@@ -394,6 +489,8 @@ function selectMapPoint(recording, point) {
 function renderChart() {
   const recording = recordings.find(item => item.id === selectedId);
   elements.chart.innerHTML = '';
+  chartReplayMarkers = new Map();
+  chartReplayPositionFor = new Map();
   if (!recording) {
     elements.chartTitle.textContent = 'No recording selected';
     elements.chartStats.innerHTML = '';
@@ -430,16 +527,61 @@ function renderChart() {
   const minElevation = Math.floor(Math.min(...allElevationPoints.map(p => p.ele)) / 50) * 50;
   const maxElevation = Math.ceil(Math.max(...allElevationPoints.map(p => p.ele)) / 50) * 50;
   const elevationRange = maxElevation - minElevation || 100;
-  const maxDuration = getReplayDuration() || Math.max(1, ...chartRecordings.map(item => item.recording.duration || 0));
-  const pointElapsed = (item, point) => {
-    const startTime = getStartTime(item);
-    if (Number.isFinite(point.time) && Number.isFinite(startTime)) {
-      return (point.time - startTime) / 1000;
+  const longestRecording = getLongestRecording();
+  const routeDistance = longestRecording?.distance || 1;
+  const mapToRoute = createRoutePositionMapper(longestRecording);
+  const routePositions = new Map();
+  recordings.forEach(item => item.points.forEach(point => {
+    routePositions.set(point, item.id === longestRecording?.id ? point.distance : mapToRoute(point));
+  }));
+  const routePosition = (recording, point) => recording.id === longestRecording?.id
+    ? point.distance
+    : routePositions.get(point) ?? mapToRoute(point);
+  const elevationProfiles = chartRecordings.map(item => ({
+    recording: item.recording,
+    points: item.points
+      .map(point => ({ distance: routePosition(item.recording, point), elevation: point.ele }))
+      .sort((a, b) => a.distance - b.distance)
+      .reduce((profile, point) => {
+        const previous = profile.at(-1);
+        if (previous && Math.abs(previous.distance - point.distance) < 0.1) {
+          previous.elevation = (previous.elevation * previous.count + point.elevation) / (previous.count + 1);
+          previous.count++;
+        } else {
+          profile.push({ ...point, count: 1 });
+        }
+        return profile;
+      }, [])
+  }));
+  const getProfileElevation = (profile, distance) => {
+    if (!profile.length || distance < profile[0].distance || distance > profile.at(-1).distance) return null;
+    let low = 0;
+    let high = profile.length - 1;
+    while (low + 1 < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (profile[middle].distance <= distance) low = middle;
+      else high = middle;
     }
-    const duration = getRecordingDuration(item) || maxDuration;
-    return item.distance ? (point.distance / item.distance) * duration : 0;
+    const start = profile[low];
+    const end = profile[high];
+    if (start.distance === end.distance) return start.elevation;
+    const fraction = (distance - start.distance) / (end.distance - start.distance);
+    return start.elevation + fraction * (end.elevation - start.elevation);
   };
-  const x = elapsed => margin.left + (Math.max(0, elapsed) / maxDuration) * innerWidth;
+  const getAverageElevation = distance => {
+    const elevations = elevationProfiles
+      .map(profile => getProfileElevation(profile.points, distance))
+      .filter(Number.isFinite);
+    return elevations.length
+      ? elevations.reduce((sum, elevation) => sum + elevation, 0) / elevations.length
+      : null;
+  };
+  const sampleCount = Math.min(1000, Math.max(200, longestRecording?.points.length || 200));
+  const averageProfile = Array.from({ length: sampleCount }, (_, index) => {
+    const distance = routeDistance * index / (sampleCount - 1);
+    return { distance, elevation: getAverageElevation(distance) };
+  }).filter(point => Number.isFinite(point.elevation));
+  const x = distance => margin.left + (Math.max(0, Math.min(routeDistance, distance)) / routeDistance) * innerWidth;
   const y = elevation => margin.top + innerHeight - ((elevation - minElevation) / elevationRange) * innerHeight;
 
   const ns = 'http://www.w3.org/2000/svg';
@@ -459,13 +601,13 @@ function renderChart() {
   }
 
   for (let i = 0; i <= 4; i++) {
-    const elapsed = maxDuration * i / 4;
-    const xPos = x(elapsed);
+    const distance = routeDistance * i / 4;
+    const xPos = x(distance);
     const label = document.createElementNS(ns, 'text');
     label.setAttribute('class', 'axis-label');
     label.setAttribute('text-anchor', i === 0 ? 'start' : i === 4 ? 'end' : 'middle');
     label.setAttribute('x', xPos); label.setAttribute('y', height - 4);
-    label.textContent = formatReplayTime(elapsed);
+    label.textContent = formatDistance(distance);
     elements.chart.appendChild(label);
   }
 
@@ -476,47 +618,63 @@ function renderChart() {
   hoverLine.style.display = 'none';
   elements.chart.appendChild(hoverLine);
 
-  chartRecordings.forEach(item => {
-    const points = item.points;
-    const lineData = points.map(point => `${x(pointElapsed(item.recording, point))},${y(point.ele)}`).join(' ');
-    const areaData = `${x(pointElapsed(item.recording, points[0]))},${margin.top + innerHeight} ${lineData} ${x(pointElapsed(item.recording, points.at(-1)))},${margin.top + innerHeight}`;
+  if (averageProfile.length) {
+    const lineData = averageProfile.map(point => `${x(point.distance)},${y(point.elevation)}`).join(' ');
+    const areaData = `${x(averageProfile[0].distance)},${margin.top + innerHeight} ${lineData} ${x(averageProfile.at(-1).distance)},${margin.top + innerHeight}`;
     const area = document.createElementNS(ns, 'polygon');
     area.setAttribute('class', 'elevation-area');
-    area.setAttribute('fill', item.recording.color);
+    area.setAttribute('fill', '#6f9a8d');
     area.setAttribute('points', areaData);
     elements.chart.appendChild(area);
-  });
 
-  chartRecordings.forEach(item => {
-    const points = item.points;
-    const lineData = points.map(point => `${x(pointElapsed(item.recording, point))},${y(point.ele)}`).join(' ');
     const line = document.createElementNS(ns, 'polyline');
-    line.setAttribute('class', 'elevation-line');
-    line.setAttribute('stroke', item.recording.color);
-    line.setAttribute('stroke-width', item.recording.id === selectedId ? '3' : '1.5');
+    line.setAttribute('class', 'elevation-line average-elevation-line');
+    line.setAttribute('stroke', '#55796f');
+    line.setAttribute('stroke-width', '2.5');
     line.setAttribute('points', lineData);
     elements.chart.appendChild(line);
+  }
+
+  recordings.forEach(item => {
+    const marker = document.createElementNS(ns, 'circle');
+    marker.setAttribute('class', 'replay-position-marker');
+    marker.setAttribute('r', item.id === selectedId ? '5' : '4');
+    marker.setAttribute('fill', item.color);
+    marker.setAttribute('stroke', '#fbfcfa');
+    marker.setAttribute('stroke-width', '2');
+    marker.setAttribute('data-recording-id', item.id);
+    marker.style.display = 'none';
+    elements.chart.appendChild(marker);
+    chartReplayMarkers.set(item.id, marker);
+    chartReplayPositionFor.set(item.id, point => {
+      const distance = routePosition(item, point);
+      const elevation = getAverageElevation(distance);
+      return Number.isFinite(elevation) ? { x: x(distance), y: y(elevation) } : null;
+    });
   });
 
   elements.chart.onmousemove = event => {
     const bounds = elements.chart.getBoundingClientRect();
     const svgX = (event.clientX - bounds.left) * width / bounds.width;
     const svgY = (event.clientY - bounds.top) * height / bounds.height;
-    const elapsed = Math.max(0, Math.min(maxDuration, (svgX - margin.left) / innerWidth * maxDuration));
+    const distance = Math.max(0, Math.min(routeDistance, (svgX - margin.left) / innerWidth * routeDistance));
+    const elevation = getAverageElevation(distance);
+    if (!Number.isFinite(elevation)) return;
     let nearest = null;
     let nearestDistance = Infinity;
     chartRecordings.forEach(item => item.points.forEach(point => {
-      const pointX = x(pointElapsed(item.recording, point));
+      const pointX = x(routePosition(item.recording, point));
       const pointY = y(point.ele);
-      const distance = (pointX - svgX) ** 2 + (pointY - svgY) ** 2;
-      if (distance < nearestDistance) {
-        nearestDistance = distance;
-        nearest = { recording: item.recording, point, x: pointX };
+      const screenDistance = (pointX - svgX) ** 2 + (pointY - svgY) ** 2;
+      if (screenDistance < nearestDistance) {
+        nearestDistance = screenDistance;
+        nearest = { recording: item.recording, point };
       }
     }));
     if (!nearest) return;
-    hoverLine.setAttribute('x1', nearest.x);
-    hoverLine.setAttribute('x2', nearest.x);
+    const displayX = x(distance);
+    hoverLine.setAttribute('x1', displayX);
+    hoverLine.setAttribute('x2', displayX);
     hoverLine.style.display = 'block';
     if (mapMarker) map.removeLayer(mapMarker);
     const icon = L.divIcon({ className: '', html: `<div class="map-marker-dot" style="background:${nearest.recording.color}"></div>`, iconSize: [12, 12] });
@@ -531,12 +689,11 @@ function highlightChartPoint(recording, point) {
   const width = rect.width || 300;
   const marginLeft = 42;
   const innerWidth = width - marginLeft - 8;
-  const duration = getReplayDuration() || recording.duration || 1;
-  const startTime = getStartTime(recording);
-  const elapsed = Number.isFinite(point.time)
-    ? (point.time - startTime) / 1000
-    : (recording.distance ? (point.distance / recording.distance) * duration : 0);
-  const xPosition = marginLeft + (Math.max(0, elapsed) / duration) * innerWidth;
+  const longestRecording = getLongestRecording();
+  const routeDistance = longestRecording?.distance || 1;
+  const mapToRoute = createRoutePositionMapper(longestRecording);
+  const distance = longestRecording?.id === recording.id ? point.distance : mapToRoute(point);
+  const xPosition = marginLeft + (Math.max(0, Math.min(routeDistance, distance)) / routeDistance) * innerWidth;
   const viewWidth = parseFloat(elements.chart.getAttribute('viewBox')?.split(' ')[2] || width);
   const scaled = xPosition * viewWidth / width;
   hoverLine.setAttribute('x1', scaled);
