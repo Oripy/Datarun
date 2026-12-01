@@ -81,6 +81,21 @@ function parseGPX(text, filename) {
   const nodes = [...xml.querySelectorAll('trkpt')];
   if (!nodes.length) throw new Error('No track points found in this GPX file.');
 
+  const waypoints = [...xml.querySelectorAll('wpt')]
+    .map((node, index) => {
+      const lat = Number(node.getAttribute('lat'));
+      const lon = Number(node.getAttribute('lon'));
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+      const elevationNode = node.querySelector('ele');
+      return {
+        lat,
+        lon,
+        ele: elevationNode ? Number.parseFloat(elevationNode.textContent) : null,
+        name: node.querySelector('name')?.textContent?.trim() || `Waypoint ${index + 1}`,
+        description: node.querySelector('desc')?.textContent?.trim() || ''
+      };
+    })
+    .filter(Boolean);
   const points = [];
   let cumulativeDistance = 0;
   let previous = null;
@@ -111,6 +126,7 @@ function parseGPX(text, filename) {
     name: nameNode?.textContent?.trim() || filename.replace(/\.gpx$/i, ''),
     filename,
     points,
+    waypoints,
     distance: cumulativeDistance,
     elevationGain: calculateElevationGain(elevationPoints),
     duration: times.length > 1 ? (Math.max(...times) - Math.min(...times)) / 1000 : 0,
@@ -229,17 +245,23 @@ function createRoutePositionMapper(route) {
     y: lat * 110540
   });
   const cellSize = 100;
+  const maxIndexedSearchRadius = 16;
   const segmentsByCell = new Map();
+  const routeSegments = [];
   const projectedPoints = route.points.map(point => toMeters(point.lat, point.lon));
   const cellKey = (x, y) => `${x},${y}`;
+  let routeMinCellX = Infinity;
+  let routeMaxCellX = -Infinity;
+  let routeMinCellY = Infinity;
+  let routeMaxCellY = -Infinity;
 
   for (let i = 1; i < projectedPoints.length; i++) {
     const start = projectedPoints[i - 1];
     const end = projectedPoints[i];
-    const minCellX = Math.floor(Math.min(start.x, end.x) / cellSize);
-    const maxCellX = Math.floor(Math.max(start.x, end.x) / cellSize);
-    const minCellY = Math.floor(Math.min(start.y, end.y) / cellSize);
-    const maxCellY = Math.floor(Math.max(start.y, end.y) / cellSize);
+    const segmentMinCellX = Math.floor(Math.min(start.x, end.x) / cellSize);
+    const segmentMaxCellX = Math.floor(Math.max(start.x, end.x) / cellSize);
+    const segmentMinCellY = Math.floor(Math.min(start.y, end.y) / cellSize);
+    const segmentMaxCellY = Math.floor(Math.max(start.y, end.y) / cellSize);
     const segment = {
       index: i,
       start,
@@ -248,12 +270,17 @@ function createRoutePositionMapper(route) {
       deltaY: end.y - start.y,
       lengthSquared: (end.x - start.x) ** 2 + (end.y - start.y) ** 2
     };
-    for (let cellX = minCellX; cellX <= maxCellX; cellX++) {
-      for (let cellY = minCellY; cellY <= maxCellY; cellY++) {
+    routeSegments.push(segment);
+    routeMinCellX = Math.min(routeMinCellX, segmentMinCellX);
+    routeMaxCellX = Math.max(routeMaxCellX, segmentMaxCellX);
+    routeMinCellY = Math.min(routeMinCellY, segmentMinCellY);
+    routeMaxCellY = Math.max(routeMaxCellY, segmentMaxCellY);
+    for (let cellX = segmentMinCellX; cellX <= segmentMaxCellX; cellX++) {
+      for (let cellY = segmentMinCellY; cellY <= segmentMaxCellY; cellY++) {
         const key = cellKey(cellX, cellY);
-        const segments = segmentsByCell.get(key) || [];
-        segments.push(segment);
-        segmentsByCell.set(key, segments);
+        const cellSegments = segmentsByCell.get(key) || [];
+        cellSegments.push(segment);
+        segmentsByCell.set(key, cellSegments);
       }
     }
   }
@@ -266,38 +293,49 @@ function createRoutePositionMapper(route) {
     const visited = new Set();
     let closestDistanceSquared = Infinity;
     let closestRoutePosition = 0;
+    const considerSegment = segment => {
+      if (visited.has(segment.index)) return;
+      visited.add(segment.index);
+      const fraction = segment.lengthSquared
+        ? Math.max(0, Math.min(1, ((target.x - segment.start.x) * segment.deltaX
+          + (target.y - segment.start.y) * segment.deltaY) / segment.lengthSquared))
+        : 0;
+      const deltaX = target.x - (segment.start.x + fraction * segment.deltaX);
+      const deltaY = target.y - (segment.start.y + fraction * segment.deltaY);
+      const distanceSquared = deltaX ** 2 + deltaY ** 2;
+
+      if (distanceSquared < closestDistanceSquared) {
+        const startPoint = route.points[segment.index - 1];
+        const endPoint = route.points[segment.index];
+        closestDistanceSquared = distanceSquared;
+        closestRoutePosition = (startPoint.distance || 0)
+          + fraction * ((endPoint.distance || 0) - (startPoint.distance || 0));
+      }
+    };
+
+    if (centerCellX < routeMinCellX || centerCellX > routeMaxCellX
+      || centerCellY < routeMinCellY || centerCellY > routeMaxCellY) {
+      routeSegments.forEach(considerSegment);
+      return closestRoutePosition;
+    }
 
     for (let radius = 0; ; radius++) {
       for (let offsetX = -radius; offsetX <= radius; offsetX++) {
         for (let offsetY = -radius; offsetY <= radius; offsetY++) {
           if (radius && Math.abs(offsetX) !== radius && Math.abs(offsetY) !== radius) continue;
           const segments = segmentsByCell.get(cellKey(centerCellX + offsetX, centerCellY + offsetY)) || [];
-          for (const segment of segments) {
-            if (visited.has(segment.index)) continue;
-            visited.add(segment.index);
-            const fraction = segment.lengthSquared
-              ? Math.max(0, Math.min(1, ((target.x - segment.start.x) * segment.deltaX
-                + (target.y - segment.start.y) * segment.deltaY) / segment.lengthSquared))
-              : 0;
-            const deltaX = target.x - (segment.start.x + fraction * segment.deltaX);
-            const deltaY = target.y - (segment.start.y + fraction * segment.deltaY);
-            const distanceSquared = deltaX ** 2 + deltaY ** 2;
-
-            if (distanceSquared < closestDistanceSquared) {
-              const startPoint = route.points[segment.index - 1];
-              const endPoint = route.points[segment.index];
-              closestDistanceSquared = distanceSquared;
-              closestRoutePosition = (startPoint.distance || 0)
-                + fraction * ((endPoint.distance || 0) - (startPoint.distance || 0));
-            }
-          }
+          segments.forEach(considerSegment);
         }
       }
 
       if (Number.isFinite(closestDistanceSquared) && Math.sqrt(closestDistanceSquared) <= radius * cellSize) {
         return closestRoutePosition;
       }
-      if (visited.size === projectedPoints.length - 1) return closestRoutePosition;
+      if (visited.size === routeSegments.length) return closestRoutePosition;
+      if (radius === maxIndexedSearchRadius) {
+        routeSegments.forEach(considerSegment);
+        return closestRoutePosition;
+      }
     }
   };
 }
@@ -447,9 +485,12 @@ function toggleReplay() {
 }
 
 let polylines = [];
+let waypointMarkers = [];
 function renderMap(fitMap) {
   polylines.forEach(layer => map.removeLayer(layer));
   polylines = [];
+  waypointMarkers.forEach(marker => map.removeLayer(marker));
+  waypointMarkers = [];
   clearReplayMarkers();
   if (mapMarker) {
     map.removeLayer(mapMarker);
@@ -479,6 +520,29 @@ function renderMap(fitMap) {
     });
     polylines.push(line);
     bounds.push(...coordinates);
+
+    (recording.waypoints || []).forEach(waypoint => {
+      const icon = L.divIcon({
+        className: 'waypoint-marker-icon',
+        html: `<svg class="map-waypoint-pin" viewBox="0 0 24 30" aria-hidden="true"><path d="M12 29S2 18.2 2 11a10 10 0 1 1 20 0c0 7.2-10 18-10 18Z" fill="${recording.color}" stroke="white" stroke-width="1.5"/><circle cx="12" cy="11" r="3.5" fill="white"/></svg>`,
+        iconSize: [24, 30],
+        iconAnchor: [12, 29],
+        popupAnchor: [0, -28],
+        tooltipAnchor: [0, -27]
+      });
+      const marker = L.marker([waypoint.lat, waypoint.lon], {
+        icon,
+        title: waypoint.name,
+        alt: waypoint.name,
+        zIndexOffset: 500
+      }).addTo(map);
+      marker.bindTooltip(escapeHtml(waypoint.name), { direction: 'top' });
+      if (waypoint.description) {
+        marker.bindPopup(`<strong>${escapeHtml(waypoint.name)}</strong><br>${escapeHtml(waypoint.description)}`);
+      }
+      waypointMarkers.push(marker);
+      bounds.push([waypoint.lat, waypoint.lon]);
+    });
   });
   if (fitMap && bounds.length) map.fitBounds(bounds, { padding: [30, 30] });
 }
@@ -655,6 +719,39 @@ function renderChart() {
     line.setAttribute('points', lineData);
     elements.chart.appendChild(line);
   }
+
+  recordings.forEach(item => {
+    (item.waypoints || []).forEach(waypoint => {
+      const distance = mapToRoute(waypoint);
+      const nearestProfilePoint = averageProfile.reduce((nearest, point) =>
+        !nearest || Math.abs(point.distance - distance) < Math.abs(nearest.distance - distance) ? point : nearest,
+      null);
+      const elevation = getAverageElevation(distance) ?? nearestProfilePoint?.elevation ?? waypoint.ele;
+      if (!Number.isFinite(elevation)) return;
+      const group = document.createElementNS(ns, 'g');
+      group.setAttribute('class', 'chart-waypoint');
+      group.setAttribute('transform', `translate(${x(distance) - 9},${y(elevation) - 23})`);
+      group.setAttribute('role', 'img');
+      group.setAttribute('aria-label', waypoint.name);
+      const title = document.createElementNS(ns, 'title');
+      title.textContent = waypoint.description
+        ? `${waypoint.name}: ${waypoint.description}`
+        : waypoint.name;
+      group.appendChild(title);
+      const pin = document.createElementNS(ns, 'path');
+      pin.setAttribute('class', 'chart-waypoint-pin');
+      pin.setAttribute('d', 'M9 22S1 13.4 1 8a8 8 0 1 1 16 0c0 5.4-8 14-8 14Z');
+      pin.setAttribute('fill', item.color);
+      group.appendChild(pin);
+      const center = document.createElementNS(ns, 'circle');
+      center.setAttribute('cx', '9');
+      center.setAttribute('cy', '8');
+      center.setAttribute('r', '2.5');
+      center.setAttribute('fill', '#fff');
+      group.appendChild(center);
+      elements.chart.appendChild(group);
+    });
+  });
 
   recordings.forEach(item => {
     const marker = document.createElementNS(ns, 'circle');

@@ -8,6 +8,8 @@ The App is a single page showing on the top right a map (using most of the scree
 
 When a user uploads a new trace, this trace is added to the map. The user can click on a point of the trace to see the corresponding elevation and position of the run on the elevation chart.
 
+If a GPX file contains waypoints, pins are shown at their locations on the map and elevation chart. Waypoint names and descriptions are available from the pins.
+
 The recording list scrolls independently from the drag-and-drop area, keeping the upload area visible even when several recordings are present.
 
 The elevation chart shows a single average profile, synchronized by route position: the longest run defines the distance scale, and points from the other runs are projected to their nearest position on that route before elevations are averaged. During replay, each run's colored dot follows its route position on the shared average profile. Each active dot except the slowest displays its distance lead over the slowest run in kilometers. Replay remains time-based: each run starts at elapsed time zero, regardless of its calendar date or time, and runs progress together using their own recorded timestamps. The shared replay timeline lasts as long as the longest run; shorter runs stop when they end. Runs can be played or paused at 30×, 60×, or 120× speed. The replay timeline can be scrubbed manually.
