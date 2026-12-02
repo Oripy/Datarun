@@ -29,6 +29,8 @@ const elements = {
   chartEmpty: document.querySelector('#chartEmpty'),
   chartTitle: document.querySelector('#chartTitle'),
   chartStats: document.querySelector('#chartStats'),
+  workspace: document.querySelector('.workspace'),
+  panelDivider: document.querySelector('#panelDivider'),
   clearAll: document.querySelector('#clearAllButton'),
   replayButton: document.querySelector('#replayButton'),
   replayRange: document.querySelector('#replayRange'),
@@ -860,6 +862,58 @@ elements.replayRange.addEventListener('input', event => {
 elements.replaySpeed.addEventListener('change', event => {
   replaySpeed = Number(event.target.value);
 });
+
+function setMapPanelSize(clientY) {
+  const workspaceRect = elements.workspace.getBoundingClientRect();
+  const availableHeight = elements.workspace.clientHeight - elements.panelDivider.offsetHeight;
+  const minimumMapHeight = availableHeight * 0.2;
+  const maximumMapHeight = availableHeight * 0.8;
+  const mapHeight = Math.max(minimumMapHeight, Math.min(maximumMapHeight, clientY - workspaceRect.top));
+  const chartHeight = availableHeight - mapHeight;
+  const minimumMapTrackHeight = Math.min(120, minimumMapHeight);
+  const minimumChartTrackHeight = Math.min(180, minimumMapHeight);
+  elements.workspace.style.gridTemplateRows = `minmax(${minimumMapTrackHeight}px, ${mapHeight}fr) 10px minmax(${minimumChartTrackHeight}px, ${chartHeight}fr)`;
+  elements.panelDivider.setAttribute('aria-valuemin', String(Math.ceil(minimumMapHeight / availableHeight * 100)));
+  elements.panelDivider.setAttribute('aria-valuemax', String(Math.floor(maximumMapHeight / availableHeight * 100)));
+  elements.panelDivider.setAttribute('aria-valuenow', String(Math.round(mapHeight / availableHeight * 100)));
+}
+
+elements.panelDivider.addEventListener('pointerdown', event => {
+  if (event.button !== 0) return;
+  elements.panelDivider.setPointerCapture(event.pointerId);
+  setMapPanelSize(event.clientY);
+});
+elements.panelDivider.addEventListener('pointermove', event => {
+  if (elements.panelDivider.hasPointerCapture(event.pointerId)) setMapPanelSize(event.clientY);
+});
+elements.panelDivider.addEventListener('keydown', event => {
+  const currentValue = Number(elements.panelDivider.getAttribute('aria-valuenow'));
+  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+    event.preventDefault();
+    const direction = event.key === 'ArrowUp' ? -1 : 1;
+    const workspaceRect = elements.workspace.getBoundingClientRect();
+    const availableHeight = elements.workspace.clientHeight - elements.panelDivider.offsetHeight;
+    setMapPanelSize(workspaceRect.top + availableHeight * (currentValue / 100 + direction * 0.02));
+  } else if (event.key === 'Home' || event.key === 'End') {
+    event.preventDefault();
+    const workspaceRect = elements.workspace.getBoundingClientRect();
+    const availableHeight = elements.workspace.clientHeight - elements.panelDivider.offsetHeight;
+    setMapPanelSize(workspaceRect.top + availableHeight * (event.key === 'Home' ? 0.2 : 0.8));
+  }
+});
+
+const layoutObserver = new ResizeObserver(entries => {
+  entries.forEach(entry => {
+    if (entry.target === elements.chart.parentElement) renderChart();
+    if (entry.target.id === 'map') map.invalidateSize();
+  });
+});
+layoutObserver.observe(elements.chart.parentElement);
+layoutObserver.observe(document.querySelector('#map'));
+
+const workspaceBounds = elements.workspace.getBoundingClientRect();
+const usableWorkspaceHeight = elements.workspace.clientHeight - elements.panelDivider.offsetHeight;
+setMapPanelSize(workspaceBounds.top + usableWorkspaceHeight * 0.62);
 
 window.addEventListener('resize', () => {
   map.invalidateSize();
