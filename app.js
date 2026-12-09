@@ -42,10 +42,16 @@ const elements = {
 function loadRecordings() {
   try {
     const value = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    return Array.isArray(value) ? value : [];
+    return Array.isArray(value)
+      ? value.map(recording => ({ ...recording, enabled: recording.enabled !== false }))
+      : [];
   } catch (_) {
     return [];
   }
+}
+
+function getEnabledRecordings() {
+  return recordings.filter(recording => recording.enabled !== false);
 }
 
 function saveRecordings() {
@@ -134,7 +140,8 @@ function parseGPX(text, filename) {
     duration: times.length > 1 ? (Math.max(...times) - Math.min(...times)) / 1000 : 0,
     startTime: times.length ? Math.min(...times) : null,
     endTime: times.length ? Math.max(...times) : null,
-    color: palette[recordings.length % palette.length]
+    color: palette[recordings.length % palette.length],
+    enabled: true
   };
 }
 
@@ -186,6 +193,7 @@ function render(fitMap = false) {
 function renderRecordings() {
   elements.recordingsList.innerHTML = recordings.map(recording => `
     <div class="recording-item ${recording.id === selectedId ? 'selected' : ''}" data-id="${recording.id}" title="${escapeHtml(recording.name)}">
+      <input class="recording-checkbox" type="checkbox" data-enabled="${recording.id}" aria-label="Include ${escapeHtml(recording.name)}" ${recording.enabled !== false ? 'checked' : ''}>
       <span class="recording-dot" style="background:${recording.color}"></span>
       <div class="recording-info">
         <span class="recording-name">${escapeHtml(recording.name)}</span>
@@ -198,13 +206,24 @@ function renderRecordings() {
   elements.recordingsList.querySelectorAll('.recording-item').forEach(item => {
     item.addEventListener('click', () => {
       selectedId = item.dataset.id;
-      render(false);
+      render(true);
     });
   });
   elements.recordingsList.querySelectorAll('[data-remove]').forEach(button => {
     button.addEventListener('click', event => {
       event.stopPropagation();
       removeRecording(button.dataset.remove);
+    });
+  });
+  elements.recordingsList.querySelectorAll('[data-enabled]').forEach(checkbox => {
+    checkbox.addEventListener('click', event => event.stopPropagation());
+    checkbox.addEventListener('change', event => {
+      const recording = recordings.find(item => item.id === checkbox.dataset.enabled);
+      if (!recording) return;
+      recording.enabled = event.target.checked;
+      stopReplay(true);
+      saveRecordings();
+      render(false);
     });
   });
 }
@@ -233,7 +252,7 @@ function getRecordingDuration(recording) {
 }
 
 function getLongestRecording() {
-  return recordings.reduce((longest, recording) =>
+  return getEnabledRecordings().reduce((longest, recording) =>
     !longest || recording.distance > longest.distance ? recording : longest,
   null);
 }
@@ -343,7 +362,7 @@ function createRoutePositionMapper(route) {
 }
 
 function getReplayDuration() {
-  return recordings.reduce((duration, recording) => Math.max(duration, getRecordingDuration(recording)), 0);
+  return getEnabledRecordings().reduce((duration, recording) => Math.max(duration, getRecordingDuration(recording)), 0);
 }
 
 function formatReplayTime(seconds) {
@@ -379,7 +398,7 @@ function clearReplayMarkers() {
 
 function updateReplayMarkers() {
   clearReplayMarkers();
-  recordings.forEach(recording => {
+  getEnabledRecordings().forEach(recording => {
     const point = getReplayPoint(recording, replayElapsed);
     if (!point) return;
     const icon = L.divIcon({
@@ -398,14 +417,14 @@ function updateReplayUi() {
   elements.replayRange.value = String(Math.floor(replayElapsed));
   elements.replayTime.textContent = formatReplayTime(replayElapsed);
   elements.replayEndTime.textContent = formatReplayTime(duration);
-  elements.replayButton.disabled = !recordings.length || duration <= 0;
+  elements.replayButton.disabled = !getEnabledRecordings().length || duration <= 0;
   updateReplayMarkers();
   highlightReplayInChart();
 }
 
 function highlightReplayInChart() {
   const activePositions = [];
-  recordings.forEach(recording => {
+  getEnabledRecordings().forEach(recording => {
     const marker = chartReplayMarkers.get(recording.id);
     const label = chartReplayLabels.get(recording.id);
     const getPosition = chartReplayPositionFor.get(recording.id);
@@ -473,7 +492,7 @@ function replayStep(timestamp) {
 }
 
 function toggleReplay() {
-  if (!recordings.length || getReplayDuration() <= 0) return;
+  if (!getEnabledRecordings().length || getReplayDuration() <= 0) return;
   if (replayPlaying) {
     stopReplay(false);
   } else {
@@ -511,10 +530,11 @@ function renderMap(fitMap) {
     const coordinates = recording.points.map(point => [point.lat, point.lon]);
     if (!coordinates.length) return;
     const isSelected = recording.id === selectedId;
+    const isEnabled = recording.enabled !== false;
     const line = L.polyline(coordinates, {
-      color: recording.color,
-      weight: isSelected ? 5 : 3,
-      opacity: isSelected ? 1 : 0.75
+      color: isEnabled ? recording.color : 'CornflowerBlue',
+      weight: isSelected ? 6 : 3,
+      opacity: isEnabled ? 1 : 0.85
     }).addTo(map);
     line.on('click', event => {
       const nearest = getNearestPoint(recording, event.latlng.lat, event.latlng.lng);
@@ -523,30 +543,40 @@ function renderMap(fitMap) {
     polylines.push(line);
     bounds.push(...coordinates);
 
-    (recording.waypoints || []).forEach(waypoint => {
-      const icon = L.divIcon({
-        className: 'waypoint-marker-icon',
-        html: `<svg class="map-waypoint-pin" viewBox="0 0 24 30" aria-hidden="true"><path d="M12 29S2 18.2 2 11a10 10 0 1 1 20 0c0 7.2-10 18-10 18Z" fill="${recording.color}" stroke="white" stroke-width="1.5"/><circle cx="12" cy="11" r="3.5" fill="white"/></svg>`,
-        iconSize: [24, 30],
-        iconAnchor: [12, 29],
-        popupAnchor: [0, -28],
-        tooltipAnchor: [0, -27]
+    if (isEnabled) {
+      (recording.waypoints || []).forEach(waypoint => {
+        const icon = L.divIcon({
+          className: 'waypoint-marker-icon',
+          html: `<svg class="map-waypoint-pin" viewBox="0 0 24 30" aria-hidden="true"><path d="M12 29S2 18.2 2 11a10 10 0 1 1 20 0c0 7.2-10 18-10 18Z" fill="${recording.color}" stroke="white" stroke-width="1.5"/><circle cx="12" cy="11" r="3.5" fill="white"/></svg>`,
+          iconSize: [24, 30],
+          iconAnchor: [12, 29],
+          popupAnchor: [0, -28],
+          tooltipAnchor: [0, -27]
+        });
+        const marker = L.marker([waypoint.lat, waypoint.lon], {
+          icon,
+          title: waypoint.name,
+          alt: waypoint.name,
+          zIndexOffset: 500
+        }).addTo(map);
+        marker.bindTooltip(escapeHtml(waypoint.name), { direction: 'top' });
+        if (waypoint.description) {
+          marker.bindPopup(`<strong>${escapeHtml(waypoint.name)}</strong><br>${escapeHtml(waypoint.description)}`);
+        }
+        waypointMarkers.push(marker);
+        bounds.push([waypoint.lat, waypoint.lon]);
       });
-      const marker = L.marker([waypoint.lat, waypoint.lon], {
-        icon,
-        title: waypoint.name,
-        alt: waypoint.name,
-        zIndexOffset: 500
-      }).addTo(map);
-      marker.bindTooltip(escapeHtml(waypoint.name), { direction: 'top' });
-      if (waypoint.description) {
-        marker.bindPopup(`<strong>${escapeHtml(waypoint.name)}</strong><br>${escapeHtml(waypoint.description)}`);
-      }
-      waypointMarkers.push(marker);
-      bounds.push([waypoint.lat, waypoint.lon]);
-    });
+    }
   });
-  if (fitMap && bounds.length) map.fitBounds(bounds, { padding: [30, 30] });
+  if (fitMap) {
+    const selectedRecording = recordings.find(recording => recording.id === selectedId);
+    const selectedCoordinates = selectedRecording?.points.map(point => [point.lat, point.lon]) || [];
+    if (selectedCoordinates.length) {
+      map.fitBounds(selectedCoordinates, { padding: [30, 30] });
+    } else if (bounds.length) {
+      map.fitBounds(bounds, { padding: [30, 30] });
+    }
+  }
 }
 
 function getNearestPoint(recording, lat, lon) {
@@ -565,6 +595,7 @@ function getNearestPoint(recording, lat, lon) {
 function selectMapPoint(recording, point) {
   selectedId = recording.id;
   renderRecordings();
+  renderMap(false);
   renderChart();
   if (mapMarker) map.removeLayer(mapMarker);
   const icon = L.divIcon({ className: '', html: `<div class="map-marker-dot" style="background:${recording.color}"></div>`, iconSize: [12, 12] });
@@ -593,7 +624,7 @@ function renderChart() {
     <div class="stat"><span class="stat-value">${Math.round(recording.elevationGain)} m</span><span class="stat-label">Elevation gain</span></div>
   `;
 
-  const chartRecordings = recordings
+  const chartRecordings = getEnabledRecordings()
     .map(item => ({ recording: item, points: item.points.filter(point => Number.isFinite(point.ele)) }))
     .filter(item => item.points.length);
   if (!chartRecordings.length) {
@@ -618,7 +649,7 @@ function renderChart() {
   const routeDistance = longestRecording?.distance || 1;
   const mapToRoute = createRoutePositionMapper(longestRecording);
   const routePositions = new Map();
-  recordings.forEach(item => item.points.forEach(point => {
+  getEnabledRecordings().forEach(item => item.points.forEach(point => {
     routePositions.set(point, item.id === longestRecording?.id ? point.distance : mapToRoute(point));
   }));
   const routePosition = (recording, point) => recording.id === longestRecording?.id
@@ -722,7 +753,7 @@ function renderChart() {
     elements.chart.appendChild(line);
   }
 
-  recordings.forEach(item => {
+  getEnabledRecordings().forEach(item => {
     (item.waypoints || []).forEach(waypoint => {
       const distance = mapToRoute(waypoint);
       const nearestProfilePoint = averageProfile.reduce((nearest, point) =>
@@ -755,7 +786,7 @@ function renderChart() {
     });
   });
 
-  recordings.forEach(item => {
+  getEnabledRecordings().forEach(item => {
     const marker = document.createElementNS(ns, 'circle');
     marker.setAttribute('class', 'replay-position-marker');
     marker.setAttribute('r', item.id === selectedId ? '5' : '4');

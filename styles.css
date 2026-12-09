@@ -73,7 +73,7 @@ button, input { font: inherit; }
 .recordings-section:hover .text-button { opacity: 1; }
 .recordings-list { grid-row: 2; min-height: 96px; max-height: 100%; overflow-y: auto; }
 .recording-item {  display: grid;
-  grid-template-columns: 10px 1fr 28px;
+  grid-template-columns: 16px 10px 1fr 28px;
   align-items: center;
   gap: 10px;
   min-height: 64px;
@@ -83,6 +83,13 @@ button, input { font: inherit; }
   cursor: pointer;
 }
 .recording-item:hover, .recording-item.selected { background: #f0f4f1; }
+.recording-checkbox {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--green-dark);
+  cursor: pointer;
+}
 .recording-dot { width: 8px; height: 8px; border-radius: 50%; }
 .recording-info { min-width: 0; }
 .recording-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 700; }
