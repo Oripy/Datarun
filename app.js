@@ -8,6 +8,7 @@ let replayMarkers = [];
 let chartReplayMarkers = new Map();
 let chartReplayLabels = new Map();
 let chartReplayPositionFor = new Map();
+let chartRoutePositions = new Map();
 let replayPlaying = false;
 let replayElapsed = 0;
 let replaySyncMode = 'synchronized';
@@ -203,17 +204,20 @@ function render(fitMap = false) {
 }
 
 function renderRecordings() {
-  elements.recordingsList.innerHTML = recordings.map(recording => `
-    <div class="recording-item ${recording.id === selectedId ? 'selected' : ''}" data-id="${recording.id}" title="${escapeHtml(recording.name)}">
-      <input class="recording-checkbox" type="checkbox" data-enabled="${recording.id}" aria-label="Include ${escapeHtml(recording.name)}" ${recording.enabled !== false ? 'checked' : ''}>
+  elements.recordingsList.innerHTML = recordings.map(recording => {
+    const displayName = recording.filename || recording.name;
+    return `
+    <div class="recording-item ${recording.id === selectedId ? 'selected' : ''}" data-id="${recording.id}" title="${escapeHtml(displayName)}">
+      <input class="recording-checkbox" type="checkbox" data-enabled="${recording.id}" aria-label="Include ${escapeHtml(displayName)}" ${recording.enabled !== false ? 'checked' : ''}>
       <span class="recording-dot" style="background:${recording.color}"></span>
       <div class="recording-info">
-        <span class="recording-name">${escapeHtml(recording.name)}</span>
+        <span class="recording-name">${escapeHtml(displayName)}</span>
         <span class="recording-meta">${formatDistance(recording.distance)} · ${formatDuration(recording.duration)}</span>
       </div>
       <button class="recording-remove" data-remove="${recording.id}" title="Remove">×</button>
     </div>
-  `).join('');
+  `;
+  }).join('');
 
   elements.recordingsList.querySelectorAll('.recording-item').forEach(item => {
     item.addEventListener('click', () => {
@@ -280,7 +284,12 @@ function getLongestRecording() {
 }
 
 function createRoutePositionMapper(route) {
-  if (!route?.points?.length) return point => point.distance || 0;
+  if (!route?.points?.length) {
+    return {
+      mapPoint: point => point.distance || 0,
+      mapSequence: points => points.map(point => point.distance || 0)
+    };
+  }
   const referenceLatitude = route.points.reduce((sum, routePoint) => sum + routePoint.lat, 0) / route.points.length;
   const longitudeScale = Math.cos(referenceLatitude * Math.PI / 180);
   const toMeters = (lat, lon) => ({
@@ -289,6 +298,7 @@ function createRoutePositionMapper(route) {
   });
   const cellSize = 100;
   const maxIndexedSearchRadius = 16;
+  const candidateTolerance = 20;
   const segmentsByCell = new Map();
   const routeSegments = [];
   const projectedPoints = route.points.map(point => toMeters(point.lat, point.lon));
@@ -328,14 +338,16 @@ function createRoutePositionMapper(route) {
     }
   }
 
-  return point => {
-    if (projectedPoints.length === 1) return route.points[0].distance || 0;
+  const findCandidates = point => {
+    if (projectedPoints.length === 1) {
+      return [{ distanceSquared: 0, position: route.points[0].distance || 0, tangentX: 0, tangentY: 0 }];
+    }
     const target = toMeters(point.lat, point.lon);
     const centerCellX = Math.floor(target.x / cellSize);
     const centerCellY = Math.floor(target.y / cellSize);
     const visited = new Set();
+    const candidates = [];
     let closestDistanceSquared = Infinity;
-    let closestRoutePosition = 0;
     const considerSegment = segment => {
       if (visited.has(segment.index)) return;
       visited.add(segment.index);
@@ -346,41 +358,93 @@ function createRoutePositionMapper(route) {
       const deltaX = target.x - (segment.start.x + fraction * segment.deltaX);
       const deltaY = target.y - (segment.start.y + fraction * segment.deltaY);
       const distanceSquared = deltaX ** 2 + deltaY ** 2;
+      const startPoint = route.points[segment.index - 1];
+      const endPoint = route.points[segment.index];
+      const position = (startPoint.distance || 0)
+        + fraction * ((endPoint.distance || 0) - (startPoint.distance || 0));
 
-      if (distanceSquared < closestDistanceSquared) {
-        const startPoint = route.points[segment.index - 1];
-        const endPoint = route.points[segment.index];
-        closestDistanceSquared = distanceSquared;
-        closestRoutePosition = (startPoint.distance || 0)
-          + fraction * ((endPoint.distance || 0) - (startPoint.distance || 0));
-      }
+      closestDistanceSquared = Math.min(closestDistanceSquared, distanceSquared);
+      candidates.push({
+        distanceSquared,
+        position,
+        tangentX: segment.lengthSquared ? segment.deltaX / Math.sqrt(segment.lengthSquared) : 0,
+        tangentY: segment.lengthSquared ? segment.deltaY / Math.sqrt(segment.lengthSquared) : 0
+      });
     };
 
     if (centerCellX < routeMinCellX || centerCellX > routeMaxCellX
       || centerCellY < routeMinCellY || centerCellY > routeMaxCellY) {
       routeSegments.forEach(considerSegment);
-      return closestRoutePosition;
-    }
+    } else {
+      for (let radius = 0; ; radius++) {
+        for (let offsetX = -radius; offsetX <= radius; offsetX++) {
+          for (let offsetY = -radius; offsetY <= radius; offsetY++) {
+            if (radius && Math.abs(offsetX) !== radius && Math.abs(offsetY) !== radius) continue;
+            const segments = segmentsByCell.get(cellKey(centerCellX + offsetX, centerCellY + offsetY)) || [];
+            segments.forEach(considerSegment);
+          }
+        }
 
-    for (let radius = 0; ; radius++) {
-      for (let offsetX = -radius; offsetX <= radius; offsetX++) {
-        for (let offsetY = -radius; offsetY <= radius; offsetY++) {
-          if (radius && Math.abs(offsetX) !== radius && Math.abs(offsetY) !== radius) continue;
-          const segments = segmentsByCell.get(cellKey(centerCellX + offsetX, centerCellY + offsetY)) || [];
-          segments.forEach(considerSegment);
+        if (Number.isFinite(closestDistanceSquared)
+          && Math.sqrt(closestDistanceSquared) + candidateTolerance <= radius * cellSize) break;
+        if (visited.size === routeSegments.length || radius === maxIndexedSearchRadius) {
+          routeSegments.forEach(considerSegment);
+          break;
         }
       }
-
-      if (Number.isFinite(closestDistanceSquared) && Math.sqrt(closestDistanceSquared) <= radius * cellSize) {
-        return closestRoutePosition;
-      }
-      if (visited.size === routeSegments.length) return closestRoutePosition;
-      if (radius === maxIndexedSearchRadius) {
-        routeSegments.forEach(considerSegment);
-        return closestRoutePosition;
-      }
     }
+
+    const maximumDistanceSquared = (Math.sqrt(closestDistanceSquared) + candidateTolerance) ** 2;
+    return candidates.filter(candidate => candidate.distanceSquared <= maximumDistanceSquared);
   };
+
+  const mapPoint = point => findCandidates(point).reduce((nearest, candidate) =>
+    !nearest || candidate.distanceSquared < nearest.distanceSquared ? candidate : nearest,
+  null)?.position || 0;
+
+  const mapSequence = points => {
+    let previousPosition = null;
+    return points.map((point, index) => {
+      const candidates = findCandidates(point);
+      const previousPoint = points[index - 1];
+      const nextPoint = points[index + 1];
+      const directionPoint = previousPoint || nextPoint;
+      let movementX = 0;
+      let movementY = 0;
+      let movementLength = 0;
+
+      if (directionPoint) {
+        const from = toMeters(directionPoint.lat, directionPoint.lon);
+        const to = toMeters(point.lat, point.lon);
+        movementX = previousPoint ? to.x - from.x : from.x - to.x;
+        movementY = previousPoint ? to.y - from.y : from.y - to.y;
+        movementLength = Math.hypot(movementX, movementY);
+      }
+
+      const sourceDistance = previousPoint && Number.isFinite(point.distance)
+        && Number.isFinite(previousPoint.distance)
+        ? Math.max(0, point.distance - previousPoint.distance)
+        : movementLength;
+      const chosen = candidates.reduce((best, candidate) => {
+        let score = Math.sqrt(candidate.distanceSquared);
+        if (previousPosition !== null) {
+          const maximumStep = Math.max(30, sourceDistance * 4);
+          score += Math.max(0, Math.abs(candidate.position - previousPosition) - maximumStep) * 0.75;
+        }
+        if (movementLength > 2) {
+          const alignment = (movementX * candidate.tangentX + movementY * candidate.tangentY) / movementLength;
+          score += (1 - alignment) * 8;
+        }
+        return !best || score < best.score ? { candidate, score } : best;
+      }, null)?.candidate;
+
+      const position = chosen?.position || 0;
+      previousPosition = position;
+      return position;
+    });
+  };
+
+  return { mapPoint, mapSequence };
 }
 
 function getReplayDuration() {
@@ -649,6 +713,7 @@ function renderChart() {
   chartReplayMarkers = new Map();
   chartReplayLabels = new Map();
   chartReplayPositionFor = new Map();
+  chartRoutePositions = new Map();
   if (!recording) {
     elements.chartTitle.textContent = 'No recording selected';
     elements.chartStats.innerHTML = '';
@@ -687,14 +752,16 @@ function renderChart() {
   const elevationRange = maxElevation - minElevation || 100;
   const longestRecording = getLongestRecording();
   const routeDistance = longestRecording?.distance || 1;
-  const mapToRoute = createRoutePositionMapper(longestRecording);
-  const routePositions = new Map();
-  getEnabledRecordings().forEach(item => item.points.forEach(point => {
-    routePositions.set(point, item.id === longestRecording?.id ? point.distance : mapToRoute(point));
-  }));
+  const routeMapper = createRoutePositionMapper(longestRecording);
+  getEnabledRecordings().forEach(item => {
+    const positions = item.id === longestRecording?.id
+      ? item.points.map(point => point.distance)
+      : routeMapper.mapSequence(item.points);
+    item.points.forEach((point, index) => chartRoutePositions.set(point, positions[index]));
+  });
   const routePosition = (recording, point) => recording.id === longestRecording?.id
     ? point.distance
-    : routePositions.get(point) ?? mapToRoute(point);
+    : chartRoutePositions.get(point) ?? routeMapper.mapPoint(point);
   const elevationProfiles = chartRecordings.map(item => ({
     recording: item.recording,
     points: item.points
@@ -795,7 +862,7 @@ function renderChart() {
 
   getEnabledRecordings().forEach(item => {
     (item.waypoints || []).forEach(waypoint => {
-      const distance = mapToRoute(waypoint);
+      const distance = routeMapper.mapPoint(waypoint);
       const nearestProfilePoint = averageProfile.reduce((nearest, point) =>
         !nearest || Math.abs(point.distance - distance) < Math.abs(nearest.distance - distance) ? point : nearest,
       null);
@@ -890,8 +957,10 @@ function highlightChartPoint(recording, point) {
   const innerWidth = width - marginLeft - 8;
   const longestRecording = getLongestRecording();
   const routeDistance = longestRecording?.distance || 1;
-  const mapToRoute = createRoutePositionMapper(longestRecording);
-  const distance = longestRecording?.id === recording.id ? point.distance : mapToRoute(point);
+  const routeMapper = createRoutePositionMapper(longestRecording);
+  const distance = longestRecording?.id === recording.id
+    ? point.distance
+    : chartRoutePositions.get(point) ?? routeMapper.mapPoint(point);
   const xPosition = marginLeft + (Math.max(0, Math.min(routeDistance, distance)) / routeDistance) * innerWidth;
   const viewWidth = parseFloat(elements.chart.getAttribute('viewBox')?.split(' ')[2] || width);
   const scaled = xPosition * viewWidth / width;
