@@ -14,6 +14,7 @@ let replaySyncMode = 'synchronized';
 let replaySpeed = Number(document.querySelector('#replaySpeed').value);
 let replayFrame = null;
 let replayLastTimestamp = null;
+const mobileLayout = window.matchMedia('(max-width: 760px), (max-height: 500px) and (pointer: coarse)');
 
 const map = L.map('map', { zoomControl: true, attributionControl: true }).setView([46.8, 2.5], 6);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -22,6 +23,9 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
 }).addTo(map);
 
 const elements = {
+  sidebar: document.querySelector('#sidebar'),
+  sidebarBackdrop: document.querySelector('#sidebarBackdrop'),
+  menuButton: document.querySelector('#menuButton'),
   recordingsList: document.querySelector('#recordingsList'),
   dropZone: document.querySelector('#dropZone'),
   fileInput: document.querySelector('#fileInput'),
@@ -39,6 +43,13 @@ const elements = {
   replayTime: document.querySelector('#replayTime'),
   replayEndTime: document.querySelector('#replayEndTime')
 };
+
+function setSidebarOpen(isOpen) {
+  elements.sidebar.classList.toggle('open', isOpen);
+  elements.sidebarBackdrop.classList.toggle('visible', isOpen);
+  elements.menuButton.setAttribute('aria-expanded', String(isOpen));
+  elements.menuButton.setAttribute('aria-label', isOpen ? 'Close recordings menu' : 'Open recordings menu');
+}
 
 function loadRecordings() {
   try {
@@ -893,7 +904,10 @@ elements.dropZone.addEventListener('click', () => elements.fileInput.click());
 elements.dropZone.addEventListener('keydown', event => {
   if (event.key === 'Enter' || event.key === ' ') elements.fileInput.click();
 });
-elements.fileInput.addEventListener('change', event => handleFiles(event.target.files));
+elements.fileInput.addEventListener('change', event => {
+  handleFiles(event.target.files);
+  setSidebarOpen(false);
+});
 ['dragenter', 'dragover'].forEach(type => elements.dropZone.addEventListener(type, event => {
   event.preventDefault();
   elements.dropZone.classList.add('dragging');
@@ -914,6 +928,19 @@ elements.clearAll.addEventListener('click', () => {
 });
 
 elements.replayButton.addEventListener('click', toggleReplay);
+elements.menuButton.addEventListener('click', () => {
+  setSidebarOpen(elements.menuButton.getAttribute('aria-expanded') !== 'true');
+});
+elements.sidebarBackdrop.addEventListener('click', () => {
+  setSidebarOpen(false);
+  elements.menuButton.focus();
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && elements.menuButton.getAttribute('aria-expanded') === 'true') {
+    setSidebarOpen(false);
+    elements.menuButton.focus();
+  }
+});
 document.querySelectorAll('input[name="replaySyncMode"]').forEach(radio => {
   radio.addEventListener('change', event => {
     replaySyncMode = event.target.value;
@@ -930,6 +957,10 @@ elements.replaySpeed.addEventListener('change', event => {
 });
 
 function setMapPanelSize(clientY) {
+  if (mobileLayout.matches) {
+    elements.workspace.style.gridTemplateRows = '';
+    return;
+  }
   const workspaceRect = elements.workspace.getBoundingClientRect();
   const availableHeight = elements.workspace.clientHeight - elements.panelDivider.offsetHeight;
   const minimumMapHeight = availableHeight * 0.2;
@@ -982,6 +1013,12 @@ const usableWorkspaceHeight = elements.workspace.clientHeight - elements.panelDi
 setMapPanelSize(workspaceBounds.top + usableWorkspaceHeight * 0.62);
 
 window.addEventListener('resize', () => {
+  if (mobileLayout.matches) {
+    elements.workspace.style.gridTemplateRows = '';
+  }
+  if (!mobileLayout.matches && elements.menuButton.getAttribute('aria-expanded') === 'true') {
+    setSidebarOpen(false);
+  }
   map.invalidateSize();
   renderChart();
 });

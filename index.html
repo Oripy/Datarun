@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <aside class="sidebar">
+    <aside id="sidebar" class="sidebar" aria-label="Recordings">
       <header class="brand">
         <div class="brand-mark" aria-hidden="true">
           <span></span><span></span><span></span><span></span>
@@ -33,10 +33,15 @@
         </div>
       </section>
     </aside>
+    <div id="sidebarBackdrop" class="sidebar-backdrop" aria-hidden="true"></div>
 
     <main class="workspace">
       <section class="map-panel">
         <div id="map"></div>
+        <button id="menuButton" class="menu-button" type="button" aria-label="Open recordings menu" aria-controls="sidebar" aria-expanded="false">
+          <svg class="menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+          <svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+        </button>
         <div id="emptyMap" class="empty-map">
           <div class="empty-icon">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s6-5.1 6-11A6 6 0 1 0 6 10c0 5.9 6 11 6 11Z"/><circle cx="12" cy="10" r="2"/></svg>
