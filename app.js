@@ -10,6 +10,7 @@ let chartReplayLabels = new Map();
 let chartReplayPositionFor = new Map();
 let replayPlaying = false;
 let replayElapsed = 0;
+let replaySyncMode = 'synchronized';
 let replaySpeed = Number(document.querySelector('#replaySpeed').value);
 let replayFrame = null;
 let replayLastTimestamp = null;
@@ -251,6 +252,16 @@ function getRecordingDuration(recording) {
   return Number.isFinite(recording.duration) ? Math.max(0, recording.duration) : 0;
 }
 
+function getTimestampRange() {
+  const timestampedRecordings = getEnabledRecordings()
+    .filter(recording => Number.isFinite(getStartTime(recording)) && Number.isFinite(getEndTime(recording)));
+  if (!timestampedRecordings.length) return null;
+  return {
+    start: Math.min(...timestampedRecordings.map(getStartTime)),
+    end: Math.max(...timestampedRecordings.map(getEndTime))
+  };
+}
+
 function getLongestRecording() {
   return getEnabledRecordings().reduce((longest, recording) =>
     !longest || recording.distance > longest.distance ? recording : longest,
@@ -362,6 +373,10 @@ function createRoutePositionMapper(route) {
 }
 
 function getReplayDuration() {
+  if (replaySyncMode === 'timestamps') {
+    const range = getTimestampRange();
+    return range ? Math.max(0, (range.end - range.start) / 1000) : 0;
+  }
   return getEnabledRecordings().reduce((duration, recording) => Math.max(duration, getRecordingDuration(recording)), 0);
 }
 
@@ -376,6 +391,20 @@ function formatReplayTime(seconds) {
 }
 
 function getReplayPoint(recording, elapsedSeconds) {
+  if (replaySyncMode === 'timestamps') {
+    const start = getStartTime(recording);
+    const end = getEndTime(recording);
+    const range = getTimestampRange();
+    if (!range || !Number.isFinite(start) || !Number.isFinite(end)) return null;
+    const target = range.start + elapsedSeconds * 1000;
+    if (target < start || target > end) return null;
+    const timedPoints = recording.points.filter(point => Number.isFinite(point.time));
+    if (!timedPoints.length) return null;
+    return timedPoints.reduce((nearest, point) =>
+      Math.abs(point.time - target) < Math.abs(nearest.time - target) ? point : nearest
+    );
+  }
+
   const duration = getRecordingDuration(recording);
   if (elapsedSeconds > duration) return null;
   const timedPoints = recording.points.filter(point => Number.isFinite(point.time));
@@ -885,6 +914,12 @@ elements.clearAll.addEventListener('click', () => {
 });
 
 elements.replayButton.addEventListener('click', toggleReplay);
+document.querySelectorAll('input[name="replaySyncMode"]').forEach(radio => {
+  radio.addEventListener('change', event => {
+    replaySyncMode = event.target.value;
+    stopReplay(true);
+  });
+});
 elements.replayRange.addEventListener('input', event => {
   stopReplay(false);
   replayElapsed = Number(event.target.value);

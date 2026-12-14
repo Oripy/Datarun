@@ -60,6 +60,17 @@
           <svg id="elevationChart" role="img" aria-label="Elevation chart"></svg>
           <div id="chartEmpty" class="chart-empty">Elevation data will appear here</div>
         </div>
+        <fieldset class="replay-sync-options">
+          <legend>Synchro</legend>
+          <label>
+            <input type="radio" name="replaySyncMode" value="synchronized" checked />
+            Début de la trace
+          </label>
+          <label>
+            <input type="radio" name="replaySyncMode" value="timestamps" />
+            Horaire du fichier GPX
+          </label>
+        </fieldset>
         <div class="replay-controls" aria-label="Replay controls">
           <button id="replayButton" class="replay-button" title="Play synchronized replay" aria-label="Play synchronized replay">
             <svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7Z"/></svg>
